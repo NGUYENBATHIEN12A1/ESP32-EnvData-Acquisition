@@ -4,12 +4,9 @@
  * ==========================================================
  */
 
-typedef unsigned int   uint32_t;
-typedef unsigned short uint16_t;
-typedef unsigned char  uint8_t;
-
-// Khai báo hàm delay của hệ thống để nuôi Watchdog
-void vTaskDelay(const uint32_t xTicksToDelay);
+#include <stdint.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"   // vTaskDelay() để nuôi Watchdog
 
 /* ===== REGISTER UART0 (GIỮ NGUYÊN THEO MẪU CỦA BẠN) ===== */
 #define UART0_BASE        0x3FF40000
@@ -61,7 +58,7 @@ const uint8_t font5x7[][5] = {
     {0x63, 0x14, 0x08, 0x14, 0x63}, {0x07, 0x08, 0x70, 0x08, 0x07}, // X, Y
     {0x61, 0x51, 0x49, 0x45, 0x43}, {0x00, 0x60, 0x60, 0x00, 0x00}, // Z, .
     {0x00, 0x00, 0x5F, 0x00, 0x00}, {0x08, 0x08, 0x3E, 0x08, 0x08}, // !, +
-    {0x08, 0x08, 0x08, 0x08, 0x08}, {0x00, 0x33, 0x00, 0x00, 0x00}  // -, :
+    {0x08, 0x08, 0x08, 0x08, 0x08}, {0x00, 0x36, 0x36, 0x00, 0x00}  // -, :
 };
 
 // ================== CÔNG CỤ CƠ BẢN =================
@@ -85,13 +82,13 @@ void uart0_send_string(const char *s) {
 }
 
 // ================== I2C BIT-BANGING =================
-void sda_low()  { GPIO_ENABLE_W1TS_REG = (1 << SDA); GPIO_OUT_W1TC_REG = (1 << SDA); }
-void sda_high() { GPIO_ENABLE_W1TC_REG = (1 << SDA); }
-void scl_low()  { GPIO_ENABLE_W1TS_REG = (1 << SCL); GPIO_OUT_W1TC_REG = (1 << SCL); }
-void scl_high() { GPIO_ENABLE_W1TC_REG = (1 << SCL); }
+void sda_low(void)  { GPIO_ENABLE_W1TS_REG = (1 << SDA); GPIO_OUT_W1TC_REG = (1 << SDA); }
+void sda_high(void) { GPIO_ENABLE_W1TC_REG = (1 << SDA); }
+void scl_low(void)  { GPIO_ENABLE_W1TS_REG = (1 << SCL); GPIO_OUT_W1TC_REG = (1 << SCL); }
+void scl_high(void) { GPIO_ENABLE_W1TC_REG = (1 << SCL); }
 
-void i2c_start() { sda_high(); scl_high(); delay_us(5); sda_low(); delay_us(5); scl_low(); }
-void i2c_stop()  { sda_low(); scl_high(); delay_us(5); sda_high(); delay_us(5); }
+void i2c_start(void) { sda_high(); scl_high(); delay_us(5); sda_low(); delay_us(5); scl_low(); }
+void i2c_stop(void)  { sda_low(); scl_high(); delay_us(5); sda_high(); delay_us(5); }
 void i2c_write(uint8_t b) {
     for (int i = 0; i < 8; i++) {
         (b & 0x80) ? sda_high() : sda_low();
@@ -120,8 +117,11 @@ void oled_putc(char c) {
     if (c >= '0' && c <= '9') idx = (c - '0') + 1;
     else if (c >= 'A' && c <= 'Z') idx = (c - 'A') + 11;
     else if (c >= 'a' && c <= 'z') idx = (c - 'a') + 11;
-    else if (c == '.') idx = 37; 
-    else if (c == ':') idx = 41; 
+    else if (c == '.') idx = 37;
+    else if (c == '!') idx = 38;
+    else if (c == '+') idx = 39;
+    else if (c == '-') idx = 40;
+    else if (c == ':') idx = 41;
     else if (c == ' ') idx = 0;
 
     for (int i = 0; i < 5; i++) {
@@ -134,7 +134,7 @@ void oled_send_string(const char *s) {
     while (*s) { oled_putc(*s++); }
 }
 
-void oled_init() {
+void oled_init(void) {
     oled_cmd(0xAE); oled_cmd(0x8D); oled_cmd(0x14); oled_cmd(0xAF); 
     for(int i=0; i<8; i++) { 
         oled_cmd(0xB0 + i); oled_cmd(0x00); oled_cmd(0x10); 
@@ -145,19 +145,23 @@ void oled_init() {
 void oled_set_pos(uint8_t x, uint8_t p) { oled_cmd(0xB0 + p); oled_cmd(x & 0x0F); oled_cmd(0x10 | (x >> 4)); }
 
 // ================== CẢM BIẾN (BMP180, BH1750, RTC) =================
-short AC5, AC6, MC, MD;
+uint16_t AC5, AC6;   // Theo datasheet BMP180: AC5, AC6 là số KHÔNG dấu
+int16_t  MC, MD;
 short bmp_read_int(uint8_t reg) {
     i2c_start(); i2c_write(BMP_ADDR << 1); i2c_write(reg); i2c_start(); i2c_write((BMP_ADDR << 1) | 1);
     uint8_t h = i2c_read(1), l = i2c_read(0); i2c_stop(); return (short)((h << 8) | l);
 }
-void bmp_init() { AC5 = bmp_read_int(0xB2); AC6 = bmp_read_int(0xB4); MC = bmp_read_int(0xBC); MD = bmp_read_int(0xBE); }
-short bmp_get_temp() {
+void bmp_init(void) { AC5 = (uint16_t)bmp_read_int(0xB2); AC6 = (uint16_t)bmp_read_int(0xB4); MC = bmp_read_int(0xBC); MD = bmp_read_int(0xBE); }
+short bmp_get_temp(void) {
     i2c_start(); i2c_write(BMP_ADDR << 1); i2c_write(0xF4); i2c_write(0x2E); i2c_stop();
-    delay_us(5000); long ut = (unsigned short)bmp_read_int(0xF6);
-    long x1 = (ut - AC6) * AC5 >> 15, x2 = (MC << 11) / (x1 + MD); return (short)((x1 + x2 + 8) >> 4);
+    delay_us(5000); long ut = (uint16_t)bmp_read_int(0xF6);
+    long x1 = ((ut - (long)AC6) * (long)AC5) >> 15;
+    if (x1 + MD == 0) return 0;                      // Tránh chia cho 0 khi cảm biến lỗi/chưa nối
+    long x2 = ((long)MC * 2048) / (x1 + MD);         // MC * 2^11 (tránh dịch trái số âm)
+    return (short)((x1 + x2 + 8) >> 4);              // Đơn vị: 0.1 °C
 }
-void bh1750_init() { i2c_start(); i2c_write(BH1750_ADDR << 1); i2c_write(0x01); i2c_stop(); i2c_start(); i2c_write(BH1750_ADDR << 1); i2c_write(0x10); i2c_stop(); delay_us(180000); }
-uint16_t bh1750_read() { i2c_start(); i2c_write((BH1750_ADDR << 1) | 1); uint8_t h = i2c_read(1), l = i2c_read(0); i2c_stop(); return (uint16_t)(((h << 8) | l) / 1.2); }
+void bh1750_init(void) { i2c_start(); i2c_write(BH1750_ADDR << 1); i2c_write(0x01); i2c_stop(); i2c_start(); i2c_write(BH1750_ADDR << 1); i2c_write(0x10); i2c_stop(); delay_us(180000); }
+uint16_t bh1750_read(void) { i2c_start(); i2c_write((BH1750_ADDR << 1) | 1); uint8_t h = i2c_read(1), l = i2c_read(0); i2c_stop(); return (uint16_t)(((h << 8) | l) / 1.2); }
 
 uint8_t bcd_to_dec(uint8_t val) { return ((val/16*10) + (val%16)); }
 uint8_t dec_to_bcd(uint8_t val) { return ((val/10*16) + (val%10)); }
@@ -172,7 +176,7 @@ void int_to_str(int v, char *b) {
 void format_time_str(uint8_t val, char *b) { b[0] = (val / 10) + '0'; b[1] = (val % 10) + '0'; b[2] = 0; }
 
 // ================== CHƯƠNG TRÌNH CHÍNH ========================
-void app_main() {
+void app_main(void) {
     uart0_init(); // Khởi tạo UART0 (USB Serial)
 
     // Cấu hình GPIO hướng đầu ra cho SDA, SCL, LED
@@ -198,7 +202,11 @@ void app_main() {
             int t_raw = bmp_get_temp(); 
             uint16_t lux = bh1750_read();
 
-            int_to_str(t_raw/10, b_temp);
+            // Tách phần nguyên / phần thập phân, xử lý đúng nhiệt độ âm
+            int t_abs = (t_raw < 0) ? -t_raw : t_raw;
+            char t_frac = (char)((t_abs % 10) + '0');
+            if (t_raw < 0) { b_temp[0] = '-'; int_to_str(t_abs / 10, b_temp + 1); }
+            else           { int_to_str(t_abs / 10, b_temp); }
             int_to_str(lux, b_lux);
             format_time_str(h, b_h); format_time_str(m, b_m); format_time_str(s, b_s);
 
@@ -214,12 +222,12 @@ void app_main() {
 
             // Hiển thị lên màn hình OLED
             oled_set_pos(0, 0); oled_send_string("TIME: "); oled_send_string(b_h); oled_putc(':'); oled_send_string(b_m); oled_putc(':'); oled_send_string(b_s);
-            oled_set_pos(0, 2); oled_send_string("TEMP: "); oled_send_string(b_temp); oled_putc('.'); oled_putc((t_raw%10)+'0');
+            oled_set_pos(0, 2); oled_send_string("TEMP: "); oled_send_string(b_temp); oled_putc('.'); oled_putc(t_frac); oled_send_string("C ");
             oled_set_pos(0, 4); oled_send_string("LUX : "); oled_send_string(b_lux);
 
             // Gửi dữ liệu qua UART0 (USB)
             uart0_send_string("\r\n["); uart0_send_string(b_h); uart0_send_char(':'); uart0_send_string(b_m); uart0_send_char(':'); uart0_send_string(b_s);
-            uart0_send_string("] TEMP: "); uart0_send_string(b_temp); uart0_send_char('.'); uart0_send_char((t_raw%10)+'0');
+            uart0_send_string("] TEMP: "); uart0_send_string(b_temp); uart0_send_char('.'); uart0_send_char(t_frac); uart0_send_string(" C");
             uart0_send_string(" | LUX: "); uart0_send_string(b_lux);
             if (t_raw >= 340) uart0_send_string(" -> WARNING!");
 
